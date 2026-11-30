@@ -1,5 +1,5 @@
 import { discoverRange, planRemoval, type TextRange } from './range.ts';
-import { planMove, type MovePlan } from './move.ts';
+import { planMove, type MovePlan, type MoveSelection } from './move.ts';
 
 export type CommandKind = 'cut' | 'copy' | 'delete' | 'select' | 'move-up' | 'move-down';
 
@@ -8,6 +8,7 @@ export interface EditorState {
   line: number;
   column: number;
   selection: string;
+  moveSelection?: MoveSelection;
   context: string;
   available: boolean;
 }
@@ -28,7 +29,7 @@ export async function executeCommand(
   const state = target.read();
   if (!state.available) return 'unavailable';
   if (kind === 'move-up' || kind === 'move-down') {
-    const plan = planMove(state.document, state.line, state.column, kind === 'move-up' ? 'up' : 'down');
+    const plan = planMove(state.document, state.line, state.column, kind === 'move-up' ? 'up' : 'down', state.moveSelection);
     if (!plan) return 'unavailable';
     target.move(plan);
     return 'done';

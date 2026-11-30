@@ -14,7 +14,7 @@ function fixture(document = '- a\n  - child\n- b', line = 0, column = 2) {
   const commands: Command[] = [];
   const transactions: stateAPI.Transaction[] = [];
   const notices: string[] = [];
-  let selected = false;
+  let multiple = false;
   let pluginValue: PluginValue;
   let attach: (view: EditorView) => PluginValue;
   const cm = {
@@ -32,8 +32,15 @@ function fixture(document = '- a\n  - child\n- b', line = 0, column = 2) {
       const line = cm.state.doc.lineAt(position);
       return { line: line.number - 1, ch: position - line.from };
     },
-    somethingSelected: () => selected,
-    listSelections: () => [{ anchor: editor.getCursor(), head: editor.getCursor() }],
+    somethingSelected: () => !cm.state.selection.main.empty,
+    listSelections: () => {
+      const position = (offset: number) => {
+        const line = cm.state.doc.lineAt(offset);
+        return { line: line.number - 1, ch: offset - line.from };
+      };
+      const selection = { anchor: position(cm.state.selection.main.anchor), head: position(cm.state.selection.main.head) };
+      return multiple ? [selection, selection] : [selection];
+    },
   } as unknown as Editor;
   const view = { editor, file: { path: 'note.md' } } as MarkdownFileInfo;
   const editorInfoField = stateAPI.StateField.define({ create: () => view, update: (value) => value });
@@ -76,7 +83,10 @@ function fixture(document = '- a\n  - child\n- b', line = 0, column = 2) {
   return {
     commands, transactions, notices, invoke, cm,
     read: () => ({ document: editor.getValue(), cursor: editor.getCursor() }),
-    select: () => { selected = true; },
+    select: (anchor = 0, head = 3) => {
+      cm.state = cm.state.update({ selection: { anchor, head } }).state;
+    },
+    multiple: () => { multiple = true; },
     detach: () => pluginValue.destroy!(),
   };
 }
@@ -102,9 +112,9 @@ test('registered public editor extension applies each move in one fold-aware tra
   assert.deepEqual(f.notices, []);
 });
 
-test('move commands do not edit with a non-empty selection', () => {
+test('move commands do not edit with multiple carets', () => {
   const f = fixture();
-  f.select();
+  f.multiple();
   assert.equal(f.invoke('move-subtree-down'), false);
   assert.equal(f.transactions.length, 0);
 });
@@ -158,5 +168,70 @@ test('two registered move-up commands keep the separator above a plain heading a
     cursor: { line: 3, ch: 7 },
   });
   assert.equal(f.transactions.length, 2);
+  assert.deepEqual(f.notices, []);
+});
+
+test('only move commands opt into native hotkey repetition', () => {
+  const f = fixture();
+  for (const command of f.commands) assert.equal(command.repeatable, command.id.startsWith('move-'));
+});
+
+test('selected subtrees move repeatedly, preserving selection direction and undo', () => {
+  for (const backward of [false, true]) {
+    const f = fixture('- a\n  - child\n- b\n- c\n- d');
+    const end = '- a\n  - child\n- b\n'.length;
+    f.select(backward ? end : 0, backward ? 0 : end);
+    const initial = f.cm.state.selection;
+    assert.equal(f.invoke('delete-subtree', true), false);
+    assert.equal(f.invoke('move-subtree-down', true), true);
+    f.invoke('move-subtree-down');
+    assert.equal(f.read().document, '- c\n- a\n  - child\n- b\n- d');
+    assert.equal(f.cm.state.sliceDoc(f.cm.state.selection.main.from, f.cm.state.selection.main.to), '- a\n  - child\n- b\n');
+    f.invoke('move-subtree-down');
+    assert.equal(f.read().document, '- c\n- d\n- a\n  - child\n- b');
+    assert.equal(f.cm.state.selection.main.anchor > f.cm.state.selection.main.head, backward);
+    assert.equal(commandsAPI.undoDepth(f.cm.state), 2);
+    commandsAPI.undo(f.cm);
+    commandsAPI.undo(f.cm);
+    assert.equal(f.read().document, '- a\n  - child\n- b\n- c\n- d');
+    assert.ok(f.cm.state.selection.eq(initial));
+    commandsAPI.redo(f.cm);
+    assert.equal(f.read().document, '- c\n- a\n  - child\n- b\n- d');
+    assert.deepEqual(f.notices, []);
+  }
+});
+
+test('a selected block preserves its own and neighbouring folds through moves and history', () => {
+  const source = '- a\n  - child a\n- b\n- c\n  - child c\n- d';
+  const f = fixture(source);
+  const childAEnd = source.indexOf('\n- b');
+  const c = source.indexOf('\n- c') + 1;
+  const childCEnd = source.indexOf('\n- d');
+  f.cm.dispatch(f.cm.state.update({
+    effects: [
+      languageAPI.foldEffect.of({ from: 3, to: childAEnd }),
+      languageAPI.foldEffect.of({ from: c + 3, to: childCEnd }),
+    ],
+    annotations: stateAPI.Transaction.addToHistory.of(false),
+  }));
+  f.select(0, c);
+  const folds = () => {
+    const result: string[] = [];
+    languageAPI.foldedRanges(f.cm.state).between(0, f.cm.state.doc.length, (from, to) => {
+      result.push(f.cm.state.sliceDoc(from, to));
+    });
+    return result.sort();
+  };
+  const expected = folds();
+  f.invoke('move-subtree-down');
+  assert.deepEqual(f.notices, []);
+  assert.equal(f.read().document, '- c\n  - child c\n- a\n  - child a\n- b\n- d');
+  assert.deepEqual(folds(), expected);
+  assert.equal(f.cm.state.sliceDoc(f.cm.state.selection.main.from, f.cm.state.selection.main.to), source.slice(0, c));
+  commandsAPI.undo(f.cm);
+  assert.equal(f.read().document, source);
+  assert.deepEqual(folds(), expected);
+  commandsAPI.redo(f.cm);
+  assert.deepEqual(folds(), expected);
   assert.deepEqual(f.notices, []);
 });

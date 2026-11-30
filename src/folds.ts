@@ -68,13 +68,16 @@ export function moveWithFolds(view: { state: EditorState; dispatch(transaction: 
   const changes = { from: plan.range.from, to: plan.range.to, insert: plan.text };
   const next = view.state.changes(changes).apply(view.state.doc);
   const folds = remapFolds(view.state, next, plan.lineMap);
-  const head = next.line(plan.cursor.line + 1).from + plan.cursor.ch;
-  if (folds.some(({ from, to }) => from < head && head < to)) {
+  const headPosition = plan.selection?.head ?? plan.cursor;
+  const anchorPosition = plan.selection?.anchor ?? headPosition;
+  const head = next.line(headPosition.line + 1).from + headPosition.ch;
+  const anchor = next.line(anchorPosition.line + 1).from + anchorPosition.ch;
+  if (folds.some(({ from, to }) => (from < head && head < to) || (from < anchor && anchor < to))) {
     throw new Error('This move would place the caret inside a collapsed region. Expand that region first.');
   }
   const transaction = view.state.update({
     changes,
-    selection: { anchor: head },
+    selection: { anchor, head },
     scrollIntoView: true,
     effects: restoreFolds.of(folds),
     annotations: [isolateHistory.of('full'), Transaction.userEvent.of('move')],

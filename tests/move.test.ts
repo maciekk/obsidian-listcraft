@@ -186,3 +186,47 @@ test('moving down then up across a heading restores its leading separators', () 
   const up = move(down.document, down.cursor.line, 'up');
   assert.equal(up.document, source);
 });
+
+function selectedMove(source: string, anchor: { line: number; ch: number }, head: { line: number; ch: number }, direction: 'up' | 'down') {
+  const plan = planMove(source, head.line, head.ch, direction, { anchor, head });
+  assert.ok(plan);
+  return { plan, document: source.slice(0, plan.range.from) + plan.text + source.slice(plan.range.to) };
+}
+
+test('selected items include descendants beyond the selection and skip separator gaps', () => {
+  const result = selectedMove('- a\n- b\n  - child\n\n# H\n- c', { line: 0, ch: 2 }, { line: 1, ch: 3 }, 'down');
+  assert.equal(result.document, '\n# H\n- a\n- b\n  - child\n- c');
+  assert.deepEqual(result.plan.selection, { anchor: { line: 2, ch: 2 }, head: { line: 3, ch: 3 } });
+});
+
+test('a selection in a continuation paragraph expands to its whole owning child', () => {
+  const result = selectedMove('- parent\n  - child\n\n    detail\n  - sibling\n- end', { line: 3, ch: 4 }, { line: 4, ch: 0 }, 'down');
+  assert.equal(result.document, '- parent\n  - sibling\n  - child\n\n    detail\n- end');
+  assert.deepEqual(result.plan.selection, { anchor: { line: 4, ch: 4 }, head: { line: 5, ch: 0 } });
+});
+
+test('column-zero endpoints exclude the following subtree in both selection directions', () => {
+  for (const backward of [false, true]) {
+    const start = { line: 1, ch: 0 };
+    const end = { line: 3, ch: 0 };
+    const result = selectedMove('- a\n- b\n- c\n- d\n  - child', backward ? end : start, backward ? start : end, 'up');
+    assert.equal(result.document, '- b\n- c\n- a\n- d\n  - child');
+    assert.deepEqual(result.plan.selection, {
+      anchor: backward ? { line: 2, ch: 0 } : { line: 0, ch: 0 },
+      head: backward ? { line: 0, ch: 0 } : { line: 2, ch: 0 },
+    });
+  }
+});
+
+test('selected ancestor includes all descendants without duplication', () => {
+  const result = selectedMove('- before\n- parent\n  - a\n  - b\n- after', { line: 1, ch: 2 }, { line: 2, ch: 4 }, 'down');
+  assert.equal(result.document, '- before\n- after\n- parent\n  - a\n  - b');
+});
+
+test('selected ordinary lines move as one block and boundaries remain no-ops', () => {
+  const selection = { anchor: { line: 0, ch: 0 }, head: { line: 2, ch: 0 } };
+  assert.equal(planMove('one\ntwo\nthree', 2, 0, 'up', selection), null);
+  const result = selectedMove('one\ntwo\nthree', selection.anchor, selection.head, 'down');
+  assert.equal(result.document, 'three\none\ntwo');
+  assert.deepEqual(result.plan.selection, { anchor: { line: 1, ch: 0 }, head: { line: 2, ch: 3 } });
+});

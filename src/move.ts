@@ -1,11 +1,16 @@
 import { discoverDocument, type TextRange } from './range.ts';
 
+export interface MovePosition { line: number; ch: number }
+
+export interface MoveSelection { anchor: MovePosition; head: MovePosition }
+
 export interface MovePlan {
   range: TextRange;
   text: string;
   cursor: { line: number; ch: number };
   /** Original line index -> resulting line index, including blank lines. */
   lineMap: number[];
+  selection?: MoveSelection;
 }
 
 /** Relocate a subtree past the next nonblank unit, leaving separators behind. */
@@ -14,11 +19,23 @@ export function planMove(
   cursorLine: number,
   column: number,
   direction: 'up' | 'down',
+  selection?: MoveSelection,
 ): MovePlan | null {
   const { ranges, items } = discoverDocument(document);
   const lines = document.split('\n');
   const line = Math.max(0, Math.min(Math.trunc(cursorLine) || 0, lines.length - 1));
-  const current = ranges[line];
+  let current = ranges[line];
+  const nonempty = selection && (selection.anchor.line !== selection.head.line || selection.anchor.ch !== selection.head.ch);
+  if (nonempty) {
+    const [start, end] = [selection.anchor, selection.head].sort((a, b) => a.line - b.line || a.ch - b.ch);
+    // Native line-selection semantics: column zero excludes the final line.
+    const last = end.line - (end.ch === 0 && end.line > start.line ? 1 : 0);
+    current = { from: ranges[start.line].from, to: ranges[start.line].to };
+    for (let selected = start.line; selected <= last; selected++) {
+      current.from = Math.min(current.from, ranges[selected].from);
+      current.to = Math.max(current.to, ranges[selected].to);
+    }
+  }
   if (!document.slice(current.from, current.to).trim()) return null;
   const starts: number[] = [];
   let offset = 0;
@@ -77,10 +94,38 @@ export function planMove(
   const reordered = order.slice(0, insertion).concat(moved, order.slice(insertion));
   const lineMap: number[] = [];
   reordered.forEach((oldLine, newLine) => { lineMap[oldLine] = newLine; });
+  let mappedSelection: MoveSelection | undefined;
+  if (nonempty) {
+    const result = document.slice(0, left.from) + text + document.slice(right.to);
+    const nextLines = result.split('\n');
+    const nextStarts: number[] = [];
+    let nextOffset = 0;
+    for (const text of nextLines) {
+      nextStarts.push(nextOffset);
+      nextOffset += text.length + 1;
+    }
+    const later = (a: MovePosition, b: MovePosition) => a.line > b.line || (a.line === b.line && a.ch > b.ch);
+    const map = (position: MovePosition, isEnd: boolean): MovePosition => {
+      if (isEnd && position.ch === 0 && position.line > 0) {
+        // This endpoint belongs to the preceding selected line, not to the
+        // stationary line at column zero. EOF may no longer have a newline.
+        const previous = lineMap[position.line - 1];
+        const offset = Math.min(result.length, nextStarts[previous] + nextLines[previous].length + 1);
+        const line = previous + (offset > nextStarts[previous] + nextLines[previous].length ? 1 : 0);
+        return { line, ch: offset - nextStarts[line] };
+      }
+      return { line: lineMap[position.line], ch: position.ch };
+    };
+    mappedSelection = {
+      anchor: map(selection.anchor, later(selection.anchor, selection.head)),
+      head: map(selection.head, later(selection.head, selection.anchor)),
+    };
+  }
   return {
+    ...(mappedSelection ? { selection: mappedSelection } : {}),
     range: { from: left.from, to: right.to },
     text,
-    cursor: { line: lineMap[line], ch: column },
+    cursor: mappedSelection?.head ?? { line: lineMap[line], ch: column },
     lineMap,
   };
 }

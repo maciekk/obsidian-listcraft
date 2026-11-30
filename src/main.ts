@@ -34,8 +34,9 @@ export default class ListcraftPlugin extends Plugin {
       this.addCommand({
         id,
         name,
+        repeatable: kind === 'move-up' || kind === 'move-down',
         editorCheckCallback: (checking, editor, view) => {
-          if (!this.available(editor)) return false;
+          if (!this.available(editor, kind)) return false;
           if (!checking) void this.run(kind, editor, view);
           return true;
         },
@@ -43,8 +44,9 @@ export default class ListcraftPlugin extends Plugin {
     }
   }
 
-  private available(editor: Editor): boolean {
-    return !editor.somethingSelected() && editor.listSelections().length === 1;
+  private available(editor: Editor, kind: CommandKind): boolean {
+    return editor.listSelections().length === 1 &&
+      (kind === 'move-up' || kind === 'move-down' || !editor.somethingSelected());
   }
 
   private async run(kind: CommandKind, editor: Editor, view: MarkdownFileInfo): Promise<void> {
@@ -54,8 +56,9 @@ export default class ListcraftPlugin extends Plugin {
         line: editor.getCursor().line,
         column: editor.getCursor().ch,
         selection: JSON.stringify(editor.listSelections()),
+        moveSelection: editor.listSelections()[0],
         context: view.file?.path ?? '',
-        available: this.available(editor) && view.editor === editor &&
+        available: this.available(editor, kind) && view.editor === editor &&
           this.app.workspace.activeEditor?.editor === editor,
       }),
       select: (range) => editor.setSelection(editor.offsetToPos(range.from), editor.offsetToPos(range.to)),
