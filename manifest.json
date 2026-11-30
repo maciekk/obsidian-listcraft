@@ -1,0 +1,10 @@
+{
+  "id": "listcraft",
+  "name": "Listcraft",
+  "version": "1.3.0",
+  "minAppVersion": "1.8.0",
+  "description": "Cut, copy, delete, select, and move complete Markdown list subtrees using commands.",
+  "author": "maciekk",
+  "isDesktopOnly": false,
+  "authorUrl": "https://github.com/maciekk"
+}
